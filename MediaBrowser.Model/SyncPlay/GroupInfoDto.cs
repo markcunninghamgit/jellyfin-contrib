@@ -62,5 +62,11 @@ namespace MediaBrowser.Model.SyncPlay
         /// </summary>
         /// <value><c>true</c> if the requesting session is a member of this group.</value>
         public bool IsMember { get; set; }
+
+        /// <summary>
+        /// Gets or sets the members of the group, one entry per session.
+        /// </summary>
+        /// <value>The members, one per session.</value>
+        public IReadOnlyList<GroupMemberDto> Members { get; set; } = Array.Empty<GroupMemberDto>();
     }
 }

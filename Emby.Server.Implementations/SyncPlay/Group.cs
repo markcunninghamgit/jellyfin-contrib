@@ -403,9 +403,19 @@ namespace Emby.Server.Implementations.SyncPlay
         public GroupInfoDto GetInfo(bool isMember = false)
         {
             var participants = _participants.Values.Select(session => session.UserName).Distinct().ToList();
+            var members = _participants.Values
+                .OrderBy(participant => participant.UserName, StringComparer.OrdinalIgnoreCase)
+                .Select(participant => new GroupMemberDto(
+                    participant.SessionId,
+                    participant.UserName,
+                    _participantSessions.TryGetValue(participant.SessionId, out var session) ? session.DeviceName : string.Empty,
+                    participant.IsBuffering,
+                    participant.IgnoreGroupWait))
+                .ToList();
             return new GroupInfoDto(GroupId, GroupName, _state.Type, participants, DateTime.UtcNow)
             {
-                IsMember = isMember
+                IsMember = isMember,
+                Members = members
             };
         }
 

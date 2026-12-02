@@ -355,6 +355,7 @@ namespace Emby.Server.Implementations.SyncPlay
                             var info = group.GetInfo();
                             info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
                                 && ownGroup.GroupId.Equals(group.GroupId);
+                            MarkSelf(info, session);
                             list.Add(info);
                         }
                     }
@@ -383,6 +384,7 @@ namespace Emby.Server.Implementations.SyncPlay
                             var info = group.GetInfo();
                             info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
                                 && ownGroup.GroupId.Equals(group.GroupId);
+                            MarkSelf(info, session);
                             return info;
                         }
                     }
@@ -660,6 +662,22 @@ namespace Emby.Server.Implementations.SyncPlay
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error while sweeping idle SyncPlay group members.");
+            }
+        }
+
+        /// Flags the member entry belonging to the requesting session in a group info DTO.
+        /// </summary>
+        /// <param name="info">The group info.</param>
+        /// <param name="session">The session the info was built for.</param>
+        private static void MarkSelf(GroupInfoDto info, SessionInfo session)
+        {
+            foreach (var member in info.Members)
+            {
+                if (member.SessionId.Equals(session.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    member.IsSelf = true;
+                    break;
+                }
             }
         }
 
