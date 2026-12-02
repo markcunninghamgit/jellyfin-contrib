@@ -68,5 +68,29 @@ namespace MediaBrowser.Model.SyncPlay
         /// </summary>
         /// <value>The members, one per session.</value>
         public IReadOnlyList<GroupMemberDto> Members { get; set; } = Array.Empty<GroupMemberDto>();
+
+        /// <summary>
+        /// Gets or sets the date when the group was created.
+        /// </summary>
+        /// <value>The creation date.</value>
+        public DateTime CreatedAt { get; set; }
+
+        /// <summary>
+        /// Gets or sets the id of the currently playing item, if any.
+        /// </summary>
+        /// <value>The playing item id.</value>
+        public Guid? PlayingItemId { get; set; }
+
+        /// <summary>
+        /// Gets or sets the name of the currently playing item, if any.
+        /// </summary>
+        /// <value>The playing item name.</value>
+        public string? PlayingItemName { get; set; }
+
+        /// <summary>
+        /// Gets or sets the estimated current playback position, in ticks.
+        /// </summary>
+        /// <value>The current position, in ticks.</value>
+        public long CurrentPositionTicks { get; set; }
     }
 }

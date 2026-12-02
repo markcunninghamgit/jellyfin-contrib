@@ -144,6 +144,12 @@ namespace Emby.Server.Implementations.SyncPlay
         public Guid GroupId { get; } = Guid.NewGuid();
 
         /// <summary>
+        /// Gets the date when the group was created.
+        /// </summary>
+        /// <value>The creation date.</value>
+        public DateTime CreatedAt { get; } = DateTime.UtcNow;
+
+        /// <summary>
         /// Gets the group name.
         /// </summary>
         /// <value>The group name.</value>
@@ -412,10 +418,28 @@ namespace Emby.Server.Implementations.SyncPlay
                     participant.IsBuffering,
                     participant.IgnoreGroupWait))
                 .ToList();
+
+            // Snapshot of what the group is watching, mirroring the position
+            // estimate used for play queue updates.
+            long currentPositionTicks = PositionTicks;
+            var isPlaying = _state.Type.Equals(GroupStateType.Playing);
+            if (isPlaying)
+            {
+                var elapsedTime = DateTime.UtcNow - LastActivity;
+                currentPositionTicks += Math.Max(elapsedTime.Ticks, 0);
+            }
+
+            var playingItemId = PlayQueue.GetPlayingItemId();
+            var playingItem = playingItemId.IsEmpty() ? null : _libraryManager.GetItemById(playingItemId);
+
             return new GroupInfoDto(GroupId, GroupName, _state.Type, participants, DateTime.UtcNow)
             {
                 IsMember = isMember,
-                Members = members
+                Members = members,
+                CreatedAt = CreatedAt,
+                PlayingItemId = playingItemId.IsEmpty() ? null : playingItemId,
+                PlayingItemName = playingItem?.Name,
+                CurrentPositionTicks = currentPositionTicks
             };
         }
 
