@@ -54,5 +54,13 @@ namespace MediaBrowser.Model.SyncPlay
         /// </summary>
         /// <value>The date when this DTO has been created.</value>
         public DateTime LastUpdatedAt { get; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the session this DTO was built for
+        /// is a member of the group. Only meaningful in responses addressed to one
+        /// session (e.g. group listings); false when unset.
+        /// </summary>
+        /// <value><c>true</c> if the requesting session is a member of this group.</value>
+        public bool IsMember { get; set; }
     }
 }

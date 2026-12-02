@@ -319,7 +319,8 @@ namespace Emby.Server.Implementations.SyncPlay
                 SetState(waitingState);
             }
 
-            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo());
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true));
+
             SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
 
             _state.SessionJoined(this, _state.Type, session, cancellationToken);
@@ -337,7 +338,7 @@ namespace Emby.Server.Implementations.SyncPlay
         {
             AddSession(session);
 
-            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo());
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true));
             SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
 
             var updateOthers = new SyncPlayUserJoinedUpdate(GroupId, session.UserName);
@@ -397,11 +398,15 @@ namespace Emby.Server.Implementations.SyncPlay
         /// <summary>
         /// Gets the info about the group for the clients.
         /// </summary>
+        /// <param name="isMember">Whether the info is addressed to a session that is a member of this group.</param>
         /// <returns>The group info for the clients.</returns>
-        public GroupInfoDto GetInfo()
+        public GroupInfoDto GetInfo(bool isMember = false)
         {
             var participants = _participants.Values.Select(session => session.UserName).Distinct().ToList();
-            return new GroupInfoDto(GroupId, GroupName, _state.Type, participants, DateTime.UtcNow);
+            return new GroupInfoDto(GroupId, GroupName, _state.Type, participants, DateTime.UtcNow)
+            {
+                IsMember = isMember
+            };
         }
 
         /// <summary>

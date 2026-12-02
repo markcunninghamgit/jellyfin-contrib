@@ -352,7 +352,10 @@ namespace Emby.Server.Implementations.SyncPlay
                     {
                         if (group.HasAccessToPlayQueue(user))
                         {
-                            list.Add(group.GetInfo());
+                            var info = group.GetInfo();
+                            info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
+                                && ownGroup.GroupId.Equals(group.GroupId);
+                            list.Add(info);
                         }
                     }
                 }
@@ -377,7 +380,10 @@ namespace Emby.Server.Implementations.SyncPlay
                     {
                         if (group.GroupId.Equals(groupId) && group.HasAccessToPlayQueue(user))
                         {
-                            return group.GetInfo();
+                            var info = group.GetInfo();
+                            info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
+                                && ownGroup.GroupId.Equals(group.GroupId);
+                            return info;
                         }
                     }
                 }
