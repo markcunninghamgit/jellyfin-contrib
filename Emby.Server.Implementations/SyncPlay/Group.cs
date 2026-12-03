@@ -587,6 +587,24 @@ namespace Emby.Server.Implementations.SyncPlay
         }
 
         /// <inheritdoc />
+        public IReadOnlyList<string> GetBufferingMembers()
+        {
+            var bufferingMembers = new List<string>();
+            foreach (var participant in _participants.Values)
+            {
+                if (participant.IsBuffering && !participant.IgnoreGroupWait)
+                {
+                    var deviceName = _participantSessions.TryGetValue(participant.SessionId, out var session)
+                        ? session.DeviceName
+                        : string.Empty;
+                    bufferingMembers.Add($"{participant.UserName}@{deviceName}");
+                }
+            }
+
+            return bufferingMembers;
+        }
+
+        /// <inheritdoc />
         public bool SetPlayQueue(IReadOnlyList<Guid> playQueue, int playingItemPosition, long startPositionTicks)
         {
             // Ignore on empty queue or invalid item position.

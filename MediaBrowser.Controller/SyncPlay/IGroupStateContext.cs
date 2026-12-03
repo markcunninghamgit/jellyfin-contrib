@@ -137,6 +137,13 @@ namespace MediaBrowser.Controller.SyncPlay
         bool IsBuffering();
 
         /// <summary>
+        /// Gets the user@device labels of the sessions currently buffering and
+        /// not ignoring group waits.
+        /// </summary>
+        /// <returns>The labels of the sessions holding up the group.</returns>
+        IReadOnlyList<string> GetBufferingMembers();
+
+        /// <summary>
         /// Sets the session's group wait state.
         /// </summary>
         /// <param name="session">The session.</param>
