@@ -282,6 +282,24 @@ namespace Emby.Server.Implementations.SyncPlay
         }
 
         /// <summary>
+        /// Broadcasts a heartbeat to all members, keeping idle websocket
+        /// connections alive through proxies and giving clients a freshness
+        /// signal for their SyncPlay channel.
+        /// </summary>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        public void SendHeartbeat(CancellationToken cancellationToken)
+        {
+            var anySession = _participantSessions.Values.FirstOrDefault();
+            if (anySession is null)
+            {
+                return;
+            }
+
+            var update = new SyncPlayHeartbeatUpdate(GroupId, DateTime.UtcNow);
+            SendGroupUpdate(anySession, SyncPlayBroadcastType.AllGroup, update, cancellationToken);
+        }
+
+        /// <summary>
         /// Checks if the group is empty.
         /// </summary>
         /// <returns><c>true</c> if the group is empty, <c>false</c> otherwise.</returns>

@@ -25,6 +25,15 @@ namespace Emby.Server.Implementations.SyncPlay
         private const int GroupWaitSweepInterval = 1000;
 
         /// <summary>
+        /// How often, in milliseconds, a heartbeat is broadcast to group members.
+        /// </summary>
+        /// <remarks>
+        /// Chosen to stay well below common proxy idle timeouts (e.g. Cloudflare's
+        /// ~100 seconds for proxied websockets).
+        /// </remarks>
+        private const int HeartbeatInterval = 30000;
+
+        /// <summary>
         /// The environment variable selecting the idle-member sweep preset:
         /// "aggressive" (60 s grace, 15 s interval), "balanced" (180 s grace,
         /// 60 s interval, the default) or "relaxed" (600 s grace, 120 s interval).
@@ -115,6 +124,11 @@ namespace Emby.Server.Implementations.SyncPlay
         private readonly Timer _groupWaitTimer;
 
         /// <summary>
+        /// The timer that broadcasts heartbeats to group members, running only while there are groups.
+        /// </summary>
+        private readonly Timer _heartbeatTimer;
+
+        /// <summary>
         /// The timer that removes group members whose sessions have had no
         /// live connection for <see cref="IdleMemberGraceSeconds"/>, running
         /// only while there are groups.
@@ -150,6 +164,7 @@ namespace Emby.Server.Implementations.SyncPlay
             _logger.LogInformation("SyncPlay idle-member sweep: grace {GraceSeconds} s, interval {IntervalSeconds} s (preset '{Preset}').", IdleMemberGraceSeconds, IdleMemberSweepInterval / 1000, Environment.GetEnvironmentVariable(SweepPresetEnv) ?? "balanced");
             _sessionManager.SessionEnded += OnSessionEnded;
             _groupWaitTimer = new Timer(_ => OnGroupWaitTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
+            _heartbeatTimer = new Timer(_ => OnHeartbeatTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
             _idleMemberTimer = new Timer(_ => OnIdleMemberTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
         }
 
@@ -469,6 +484,7 @@ namespace Emby.Server.Implementations.SyncPlay
             {
                 _disposed = true;
                 _groupWaitTimer.Dispose();
+                _heartbeatTimer.Dispose();
                 _idleMemberTimer.Dispose();
             }
         }
@@ -521,6 +537,9 @@ namespace Emby.Server.Implementations.SyncPlay
             var interval = _groups.IsEmpty ? Timeout.Infinite : GroupWaitSweepInterval;
             _groupWaitTimer.Change(interval, interval);
 
+            var heartbeatInterval = _groups.IsEmpty ? Timeout.Infinite : HeartbeatInterval;
+            _heartbeatTimer.Change(heartbeatInterval, heartbeatInterval);
+
             var sweepInterval = _groups.IsEmpty ? Timeout.Infinite : IdleMemberSweepInterval;
             _idleMemberTimer.Change(sweepInterval, sweepInterval);
         }
@@ -549,6 +568,33 @@ namespace Emby.Server.Implementations.SyncPlay
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error while recovering SyncPlay groups from a timed out wait.");
+            }
+        }
+
+        private void OnHeartbeatTimerTick()
+        {
+            try
+            {
+                lock (_groupsLock)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    foreach (var (_, group) in _groups)
+                    {
+                        // Group lock required as group is not thread-safe.
+                        lock (group)
+                        {
+                            group.SendHeartbeat(CancellationToken.None);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error while broadcasting SyncPlay heartbeats.");
             }
         }
 
