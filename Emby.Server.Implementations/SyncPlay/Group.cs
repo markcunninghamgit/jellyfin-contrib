@@ -325,7 +325,7 @@ namespace Emby.Server.Implementations.SyncPlay
                 SetState(waitingState);
             }
 
-            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true));
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true, selfSession: session));
 
             SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
 
@@ -344,7 +344,7 @@ namespace Emby.Server.Implementations.SyncPlay
         {
             AddSession(session);
 
-            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true));
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true, selfSession: session));
             SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
 
             var updateOthers = new SyncPlayUserJoinedUpdate(GroupId, session.UserName);
@@ -405,8 +405,9 @@ namespace Emby.Server.Implementations.SyncPlay
         /// Gets the info about the group for the clients.
         /// </summary>
         /// <param name="isMember">Whether the info is addressed to a session that is a member of this group.</param>
+        /// <param name="selfSession">When set, the member entry of this session is flagged.</param>
         /// <returns>The group info for the clients.</returns>
-        public GroupInfoDto GetInfo(bool isMember = false)
+        public GroupInfoDto GetInfo(bool isMember = false, SessionInfo selfSession = null)
         {
             var participants = _participants.Values.Select(session => session.UserName).Distinct().ToList();
             var members = _participants.Values
@@ -416,7 +417,8 @@ namespace Emby.Server.Implementations.SyncPlay
                     participant.UserName,
                     _participantSessions.TryGetValue(participant.SessionId, out var session) ? session.DeviceName : string.Empty,
                     participant.IsBuffering,
-                    participant.IgnoreGroupWait))
+                    participant.IgnoreGroupWait,
+                    selfSession is not null && participant.SessionId.Equals(selfSession.Id, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
 
             // Snapshot of what the group is watching, mirroring the position

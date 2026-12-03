@@ -22,13 +22,15 @@ namespace MediaBrowser.Model.SyncPlay
         /// <param name="deviceName">The device name.</param>
         /// <param name="isBuffering">Whether the member is buffering.</param>
         /// <param name="ignoreGroupWait">Whether the member is ignored during group waits.</param>
-        public GroupMemberDto(string sessionId, string userName, string deviceName, bool isBuffering, bool ignoreGroupWait)
+        /// <param name="isSelf">Whether this member is the session the DTO is addressed to.</param>
+        public GroupMemberDto(string sessionId, string userName, string deviceName, bool isBuffering, bool ignoreGroupWait, bool isSelf = false)
         {
             SessionId = sessionId;
             UserName = userName;
             DeviceName = deviceName;
             IsBuffering = isBuffering;
             IgnoreGroupWait = ignoreGroupWait;
+            IsSelf = isSelf;
         }
 
         /// <summary>

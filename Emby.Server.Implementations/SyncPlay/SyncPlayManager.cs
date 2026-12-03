@@ -665,6 +665,7 @@ namespace Emby.Server.Implementations.SyncPlay
             }
         }
 
+        /// <summary>
         /// Flags the member entry belonging to the requesting session in a group info DTO.
         /// </summary>
         /// <param name="info">The group info.</param>
