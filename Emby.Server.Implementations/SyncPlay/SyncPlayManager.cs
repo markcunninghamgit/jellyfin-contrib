@@ -269,7 +269,9 @@ namespace Emby.Server.Implementations.SyncPlay
                         {
                             // Restore session. The session is already in the group and has already
                             // been counted, so the counter must not be incremented a second time.
-                            group.SessionJoin(session, request, cancellationToken);
+                            // Unlike a fresh join, the rest of the group is not disturbed: no
+                            // group-wide pause, no waiting on the restored client.
+                            group.RestoreSession(session, cancellationToken);
                             return;
                         }
 

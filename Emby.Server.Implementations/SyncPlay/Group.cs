@@ -374,6 +374,29 @@ namespace Emby.Server.Implementations.SyncPlay
         }
 
         /// <summary>
+        /// Restores a session that is already a member of the group (e.g. its
+        /// client reloaded) without disturbing the rest of the group. The
+        /// client is brought back in sync through the regular ready handshake:
+        /// it starts playback, pauses itself and reports ready, and the group
+        /// answers with a state-appropriate command for this session only.
+        /// </summary>
+        /// <param name="session">The session.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        public void RestoreSession(SessionInfo session, CancellationToken cancellationToken)
+        {
+            SetBuffering(session, false);
+
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true));
+            SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
+
+            var playQueueUpdate = GetPlayQueueUpdate(PlayQueueUpdateReason.NewPlaylist);
+            var queueUpdate = new SyncPlayPlayQueueUpdate(GroupId, playQueueUpdate);
+            SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, queueUpdate, cancellationToken);
+
+            _logger.LogInformation("Session {SessionId} restored in group {GroupId}.", session.Id, GroupId.ToString());
+        }
+
+        /// <summary>
         /// Removes the session from the group.
         /// </summary>
         /// <param name="session">The session.</param>
