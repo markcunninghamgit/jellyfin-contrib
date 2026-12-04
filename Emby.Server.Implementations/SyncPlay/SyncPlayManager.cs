@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -22,6 +23,20 @@ namespace Emby.Server.Implementations.SyncPlay
         /// How often, in milliseconds, the groups are checked for a spent wait deadline.
         /// </summary>
         private const int GroupWaitSweepInterval = 1000;
+
+        /// <summary>
+        /// The interval of the idle-member sweep, in milliseconds.
+        /// </summary>
+        private const int IdleMemberSweepInterval = 60000;
+
+        /// <summary>
+        /// The grace period, in seconds, after which a group member whose
+        /// session has no live connection (e.g. died silently behind a
+        /// proxy, so the server never saw a disconnect) is removed from its
+        /// group. Must exceed any client's reconnect/rejoin window; page
+        /// refreshes re-attach within seconds.
+        /// </summary>
+        private const int IdleMemberGraceSeconds = 180;
 
         /// <summary>
         /// The logger.
@@ -79,6 +94,19 @@ namespace Emby.Server.Implementations.SyncPlay
         /// </summary>
         private readonly Timer _groupWaitTimer;
 
+        /// <summary>
+        /// The timer that removes group members whose sessions have had no
+        /// live connection for <see cref="IdleMemberGraceSeconds"/>, running
+        /// only while there are groups.
+        /// </summary>
+        private readonly Timer _idleMemberTimer;
+
+        /// <summary>
+        /// The map between session identifiers and the first time their
+        /// session was seen without a live connection.
+        /// </summary>
+        private readonly Dictionary<string, DateTime> _idleSince = new(StringComparer.OrdinalIgnoreCase);
+
         private bool _disposed = false;
 
         /// <summary>
@@ -101,6 +129,7 @@ namespace Emby.Server.Implementations.SyncPlay
             _logger = loggerFactory.CreateLogger<SyncPlayManager>();
             _sessionManager.SessionEnded += OnSessionEnded;
             _groupWaitTimer = new Timer(_ => OnGroupWaitTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
+            _idleMemberTimer = new Timer(_ => OnIdleMemberTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
         }
 
         /// <summary>
@@ -411,6 +440,7 @@ namespace Emby.Server.Implementations.SyncPlay
             {
                 _disposed = true;
                 _groupWaitTimer.Dispose();
+                _idleMemberTimer.Dispose();
             }
         }
 
@@ -423,6 +453,10 @@ namespace Emby.Server.Implementations.SyncPlay
 
             var interval = _groups.IsEmpty ? Timeout.Infinite : GroupWaitSweepInterval;
             _groupWaitTimer.Change(interval, interval);
+
+
+            var sweepInterval = _groups.IsEmpty ? Timeout.Infinite : IdleMemberSweepInterval;
+            _idleMemberTimer.Change(sweepInterval, sweepInterval);
         }
 
         private void OnGroupWaitTimerTick()
@@ -456,6 +490,11 @@ namespace Emby.Server.Implementations.SyncPlay
         {
             var session = e.SessionInfo;
 
+            lock (_idleSince)
+            {
+                _idleSince.Remove(session.Id);
+            }
+
             if (_sessionToGroupMap.TryGetValue(session.Id, out _))
             {
                 var leaveGroupRequest = new LeaveGroupRequest();
@@ -464,6 +503,103 @@ namespace Emby.Server.Implementations.SyncPlay
         }
 
         private void UpdateSessionsCounter(Guid userId, int toAdd)
+        /// <summary>
+        /// Removes group members whose sessions have had no live connection
+        /// for <see cref="IdleMemberGraceSeconds"/>. A client that dies
+        /// silently behind a proxy (no FIN/RST ever reaches the server) or
+        /// joins via REST without ever attaching a socket would otherwise
+        /// keep its membership - and its group - alive forever.
+        /// </summary>
+        private void OnIdleMemberTimerTick()
+        {
+            try
+            {
+                List<(Group Group, string SessionId)> expired;
+                lock (_groupsLock)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    expired = new List<(Group, string)>();
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (_, group) in _groups)
+                    {
+                        // Group lock required as group is not thread-safe.
+                        lock (group)
+                        {
+                            foreach (var sessionId in group.GetMemberSessionIds())
+                            {
+                                seen.Add(sessionId);
+                                var session = _sessionManager.Sessions.FirstOrDefault(s => s.Id.Equals(sessionId, StringComparison.OrdinalIgnoreCase));
+                                var live = session?.SessionControllers.Any(controller => controller.IsSessionActive) ?? false;
+                                if (live)
+                                {
+                                    lock (_idleSince)
+                                    {
+                                        _idleSince.Remove(sessionId);
+                                    }
+
+                                    continue;
+                                }
+
+                                DateTime since;
+                                lock (_idleSince)
+                                {
+                                    if (!_idleSince.TryGetValue(sessionId, out since))
+                                    {
+                                        // A session that never had a controller at all counts
+                                        // as idle from the moment it joined.
+                                        since = _idleSince[sessionId] = DateTime.UtcNow;
+                                    }
+                                }
+
+                                if ((DateTime.UtcNow - since).TotalSeconds >= IdleMemberGraceSeconds)
+                                {
+                                    expired.Add((group, sessionId));
+                                }
+                            }
+                        }
+                    }
+
+                    // Drop tracking entries for sessions no longer in any group.
+                    lock (_idleSince)
+                    {
+                        foreach (var sessionId in _idleSince.Keys.ToList())
+                        {
+                            if (!seen.Contains(sessionId))
+                            {
+                                _idleSince.Remove(sessionId);
+                            }
+                        }
+                    }
+                }
+
+                foreach (var (group, sessionId) in expired)
+                {
+                    var session = _sessionManager.Sessions.FirstOrDefault(s => s.Id.Equals(sessionId, StringComparison.OrdinalIgnoreCase));
+                    if (session is null)
+                    {
+                        continue;
+                    }
+
+                    _logger.LogInformation("Session {SessionId} ({UserName}@{Device}) had no live connection for {Seconds} seconds; removing from group {GroupName}.", session.Id, session.UserName, session.DeviceName, IdleMemberGraceSeconds, group.GroupName);
+                    lock (_idleSince)
+                    {
+                        _idleSince.Remove(sessionId);
+                    }
+
+                    var leaveGroupRequest = new LeaveGroupRequest();
+                    LeaveGroup(session, leaveGroupRequest, CancellationToken.None);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error while sweeping idle SyncPlay group members.");
+            }
+        }
+
         {
             // Update sessions counter.
             var newSessionsCounter = _activeUsers.AddOrUpdate(
