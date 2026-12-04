@@ -25,18 +25,38 @@ namespace Emby.Server.Implementations.SyncPlay
         private const int GroupWaitSweepInterval = 1000;
 
         /// <summary>
-        /// The interval of the idle-member sweep, in milliseconds.
+        /// The environment variable selecting the idle-member sweep preset:
+        /// "aggressive" (60 s grace, 15 s interval), "balanced" (180 s grace,
+        /// 60 s interval, the default) or "relaxed" (600 s grace, 120 s interval).
         /// </summary>
-        private const int IdleMemberSweepInterval = 60000;
+        private const string SweepPresetEnv = "JELLYFIN_SYNCPLAY_SWEEP_PRESET";
+
+        /// <summary>
+        /// The environment variable overriding the idle-member grace period, in seconds.
+        /// </summary>
+        private const string IdleMemberGraceSecondsEnv = "JELLYFIN_SYNCPLAY_IDLE_GRACE_SECONDS";
+
+        /// <summary>
+        /// The environment variable overriding the idle-member sweep interval, in seconds.
+        /// </summary>
+        private const string IdleMemberSweepIntervalSecondsEnv = "JELLYFIN_SYNCPLAY_SWEEP_INTERVAL_SECONDS";
+
+        /// <summary>
+        /// The interval of the idle-member sweep, in milliseconds.
+        /// Configurable at startup: <see cref="IdleMemberSweepIntervalSecondsEnv"/>
+        /// overrides the preset value.
+        /// </summary>
+        private static readonly int IdleMemberSweepInterval = GetSweepInterval();
 
         /// <summary>
         /// The grace period, in seconds, after which a group member whose
         /// session has no live connection (e.g. died silently behind a
         /// proxy, so the server never saw a disconnect) is removed from its
         /// group. Must exceed any client's reconnect/rejoin window; page
-        /// refreshes re-attach within seconds.
+        /// refreshes re-attach within seconds. Configurable at startup via
+        /// <see cref="IdleMemberGraceSecondsEnv"/> or the sweep preset.
         /// </summary>
-        private const int IdleMemberGraceSeconds = 180;
+        private static readonly int IdleMemberGraceSeconds = GetIdleMemberGraceSeconds();
 
         /// <summary>
         /// The logger.
@@ -127,6 +147,7 @@ namespace Emby.Server.Implementations.SyncPlay
             _sessionManager = sessionManager;
             _libraryManager = libraryManager;
             _logger = loggerFactory.CreateLogger<SyncPlayManager>();
+            _logger.LogInformation("SyncPlay idle-member sweep: grace {GraceSeconds} s, interval {IntervalSeconds} s (preset '{Preset}').", IdleMemberGraceSeconds, IdleMemberSweepInterval / 1000, Environment.GetEnvironmentVariable(SweepPresetEnv) ?? "balanced");
             _sessionManager.SessionEnded += OnSessionEnded;
             _groupWaitTimer = new Timer(_ => OnGroupWaitTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
             _idleMemberTimer = new Timer(_ => OnIdleMemberTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
@@ -444,6 +465,44 @@ namespace Emby.Server.Implementations.SyncPlay
             }
         }
 
+        private static int GetIdleMemberGraceSeconds()
+        {
+            var preset = Environment.GetEnvironmentVariable(SweepPresetEnv);
+            var grace = preset?.ToLowerInvariant() switch
+            {
+                "aggressive" => 60,
+                "relaxed" => 600,
+                _ => 180
+            };
+
+            if (int.TryParse(Environment.GetEnvironmentVariable(IdleMemberGraceSecondsEnv), out var overrideSeconds)
+                && overrideSeconds > 0)
+            {
+                grace = overrideSeconds;
+            }
+
+            return grace;
+        }
+
+        private static int GetSweepInterval()
+        {
+            var preset = Environment.GetEnvironmentVariable(SweepPresetEnv);
+            var interval = preset?.ToLowerInvariant() switch
+            {
+                "aggressive" => 15,
+                "relaxed" => 120,
+                _ => 60
+            };
+
+            if (int.TryParse(Environment.GetEnvironmentVariable(IdleMemberSweepIntervalSecondsEnv), out var overrideSeconds)
+                && overrideSeconds > 0)
+            {
+                interval = overrideSeconds;
+            }
+
+            return interval * 1000;
+        }
+
         private void UpdateGroupWaitTimer()
         {
             if (_disposed)
@@ -453,7 +512,6 @@ namespace Emby.Server.Implementations.SyncPlay
 
             var interval = _groups.IsEmpty ? Timeout.Infinite : GroupWaitSweepInterval;
             _groupWaitTimer.Change(interval, interval);
-
 
             var sweepInterval = _groups.IsEmpty ? Timeout.Infinite : IdleMemberSweepInterval;
             _idleMemberTimer.Change(sweepInterval, sweepInterval);
@@ -502,7 +560,6 @@ namespace Emby.Server.Implementations.SyncPlay
             }
         }
 
-        private void UpdateSessionsCounter(Guid userId, int toAdd)
         /// <summary>
         /// Removes group members whose sessions have had no live connection
         /// for <see cref="IdleMemberGraceSeconds"/>. A client that dies
@@ -600,6 +657,7 @@ namespace Emby.Server.Implementations.SyncPlay
             }
         }
 
+        private void UpdateSessionsCounter(Guid userId, int toAdd)
         {
             // Update sessions counter.
             var newSessionsCounter = _activeUsers.AddOrUpdate(
