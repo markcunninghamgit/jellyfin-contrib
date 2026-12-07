@@ -171,6 +171,11 @@ public class SubtitleController : BaseJellyfinApiController
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error downloading subtitles");
+
+            // Surface the failure to the client instead of pretending the
+            // download succeeded: the request was not completed, so it must
+            // not be answered with 204 No Content.
+            throw;
         }
 
         return NoContent();

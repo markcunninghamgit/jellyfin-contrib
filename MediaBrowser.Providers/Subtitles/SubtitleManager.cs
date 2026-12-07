@@ -66,6 +66,9 @@ namespace MediaBrowser.Providers.Subtitles
         public event EventHandler<SubtitleDownloadFailureEventArgs>? SubtitleDownloadFailure;
 
         /// <inheritdoc />
+        public event EventHandler<SubtitleChangedEventArgs>? SubtitlesChanged;
+
+        /// <inheritdoc />
         public async Task<RemoteSubtitleInfo[]> SearchSubtitles(SubtitleSearchRequest request, CancellationToken cancellationToken)
         {
             if (request.Language is not null)
@@ -175,10 +178,18 @@ namespace MediaBrowser.Providers.Subtitles
 
                 throw;
             }
+
+            // The download completed and the subtitle was saved: tell whoever
+            // listens (e.g. the session broadcast entry point) that the
+            // subtitles of this item changed.
+            SubtitlesChanged?.Invoke(this, new SubtitleChangedEventArgs
+            {
+                Item = video
+            });
         }
 
         /// <inheritdoc />
-        public Task UploadSubtitle(Video video, SubtitleResponse response)
+        public async Task UploadSubtitle(Video video, SubtitleResponse response)
         {
             var format = response.Format;
             if (string.IsNullOrEmpty(format) || !_allowedSubtitleFormats.Contains(format))
@@ -187,7 +198,12 @@ namespace MediaBrowser.Providers.Subtitles
             }
 
             var libraryOptions = BaseItem.LibraryManager.GetLibraryOptions(video);
-            return TrySaveSubtitle(video, libraryOptions, response);
+            await TrySaveSubtitle(video, libraryOptions, response).ConfigureAwait(false);
+
+            SubtitlesChanged?.Invoke(this, new SubtitleChangedEventArgs
+            {
+                Item = video
+            });
         }
 
         private async Task TrySaveSubtitle(
@@ -379,7 +395,7 @@ namespace MediaBrowser.Providers.Subtitles
         }
 
         /// <inheritdoc />
-        public Task DeleteSubtitles(BaseItem item, int index)
+        public async Task DeleteSubtitles(BaseItem item, int index)
         {
             var stream = _mediaSourceManager.GetMediaStreams(new MediaStreamQuery
             {
@@ -402,7 +418,12 @@ namespace MediaBrowser.Providers.Subtitles
 
             _directoryService.Invalidate(path);
 
-            return item.RefreshMetadata(CancellationToken.None);
+            await item.RefreshMetadata(CancellationToken.None).ConfigureAwait(false);
+
+            SubtitlesChanged?.Invoke(this, new SubtitleChangedEventArgs
+            {
+                Item = item
+            });
         }
 
         /// <inheritdoc />
