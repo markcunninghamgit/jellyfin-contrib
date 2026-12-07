@@ -20,6 +20,7 @@ namespace MediaBrowser.Model.Session
         ServerShuttingDown,
         ServerRestarting,
         LibraryChanged,
+        SubtitleChanged,
         UserDeleted,
         UserUpdated,
         SeriesTimerCreated,

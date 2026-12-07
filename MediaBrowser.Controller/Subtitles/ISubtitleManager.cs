@@ -17,6 +17,12 @@ namespace MediaBrowser.Controller.Subtitles
         event EventHandler<SubtitleDownloadFailureEventArgs> SubtitleDownloadFailure;
 
         /// <summary>
+        /// Occurs when the subtitles of an item changed - a remote download
+        /// completed, a subtitle was uploaded, or a subtitle was deleted.
+        /// </summary>
+        event EventHandler<SubtitleChangedEventArgs> SubtitlesChanged;
+
+        /// <summary>
         /// Searches the subtitles.
         /// </summary>
         /// <param name="video">The video.</param>
