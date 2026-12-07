@@ -218,7 +218,10 @@ namespace Emby.Server.Implementations.SyncPlay
 
                 UpdateSessionsCounter(session.UserId, 1);
                 group.CreateGroup(session, request, cancellationToken);
-                return group.GetInfo();
+                // The creating session IS a member: build the response with
+                // the same session context as the GroupJoined update, so
+                // IsMember/IsSelf are set instead of defaulting to false.
+                return group.GetInfo(isMember: true, selfSession: session);
             }
         }
 
