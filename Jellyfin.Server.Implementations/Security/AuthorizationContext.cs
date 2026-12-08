@@ -137,16 +137,15 @@ namespace Jellyfin.Server.Implementations.Security
                     authInfo.IsAuthenticated = true;
                     var updateToken = false;
 
-                    // TODO: Remove these checks for IsNullOrWhiteSpace
-                    if (string.IsNullOrWhiteSpace(authInfo.Client))
-                    {
-                        authInfo.Client = device.AppName;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(authInfo.DeviceId))
-                    {
-                        authInfo.DeviceId = device.DeviceId;
-                    }
+                    // The device record is the token's identity. REST
+                    // requests describe themselves with Authorization
+                    // headers while websocket handshakes cannot send
+                    // headers, so if the header values won, one physical
+                    // device could resolve to two different sessions and
+                    // e.g. SyncPlay updates would be sent to a session
+                    // that owns no websocket. The record always wins.
+                    authInfo.Client = device.AppName;
+                    authInfo.DeviceId = device.DeviceId;
 
                     // Temporary. TODO - allow clients to specify that the token has been shared with a casting device
                     var allowTokenInfoUpdate = !authInfo.Client.Contains("chromecast", StringComparison.OrdinalIgnoreCase);

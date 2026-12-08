@@ -219,8 +219,11 @@ namespace MediaBrowser.Controller.SyncPlay.GroupStates
         /// <param name="cancellationToken">The cancellation token.</param>
         protected void SendGroupStateUpdate(IGroupStateContext context, IGroupPlaybackRequest reason, SessionInfo session, CancellationToken cancellationToken)
         {
-            // Notify relevant state change event.
-            var stateUpdate = new GroupStateUpdate(Type, reason.Action);
+            // Notify relevant state change event. When the group is waiting on
+            // some members, name them so clients can tell an auto-pause apart
+            // from a user pause.
+            var waitingFor = Type.Equals(GroupStateType.Waiting) ? context.GetBufferingMembers() : null;
+            var stateUpdate = new GroupStateUpdate(Type, reason.Action, waitingFor);
             var update = new SyncPlayStateUpdate(context.GroupId, stateUpdate);
             context.SendGroupUpdate(session, SyncPlayBroadcastType.AllGroup, update, cancellationToken);
         }

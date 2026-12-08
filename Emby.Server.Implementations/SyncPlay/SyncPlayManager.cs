@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -22,6 +23,49 @@ namespace Emby.Server.Implementations.SyncPlay
         /// How often, in milliseconds, the groups are checked for a spent wait deadline.
         /// </summary>
         private const int GroupWaitSweepInterval = 1000;
+
+        /// <summary>
+        /// How often, in milliseconds, a heartbeat is broadcast to group members.
+        /// </summary>
+        /// <remarks>
+        /// Chosen to stay well below common proxy idle timeouts (e.g. Cloudflare's
+        /// ~100 seconds for proxied websockets).
+        /// </remarks>
+        private const int HeartbeatInterval = 30000;
+
+        /// <summary>
+        /// The environment variable selecting the idle-member sweep preset:
+        /// "aggressive" (60 s grace, 15 s interval), "balanced" (180 s grace,
+        /// 60 s interval, the default) or "relaxed" (600 s grace, 120 s interval).
+        /// </summary>
+        private const string SweepPresetEnv = "JELLYFIN_SYNCPLAY_SWEEP_PRESET";
+
+        /// <summary>
+        /// The environment variable overriding the idle-member grace period, in seconds.
+        /// </summary>
+        private const string IdleMemberGraceSecondsEnv = "JELLYFIN_SYNCPLAY_IDLE_GRACE_SECONDS";
+
+        /// <summary>
+        /// The environment variable overriding the idle-member sweep interval, in seconds.
+        /// </summary>
+        private const string IdleMemberSweepIntervalSecondsEnv = "JELLYFIN_SYNCPLAY_SWEEP_INTERVAL_SECONDS";
+
+        /// <summary>
+        /// The interval of the idle-member sweep, in milliseconds.
+        /// Configurable at startup: <see cref="IdleMemberSweepIntervalSecondsEnv"/>
+        /// overrides the preset value.
+        /// </summary>
+        private static readonly int IdleMemberSweepInterval = GetSweepInterval();
+
+        /// <summary>
+        /// The grace period, in seconds, after which a group member whose
+        /// session has no live connection (e.g. died silently behind a
+        /// proxy, so the server never saw a disconnect) is removed from its
+        /// group. Must exceed any client's reconnect/rejoin window; page
+        /// refreshes re-attach within seconds. Configurable at startup via
+        /// <see cref="IdleMemberGraceSecondsEnv"/> or the sweep preset.
+        /// </summary>
+        private static readonly int IdleMemberGraceSeconds = GetIdleMemberGraceSeconds();
 
         /// <summary>
         /// The logger.
@@ -79,6 +123,24 @@ namespace Emby.Server.Implementations.SyncPlay
         /// </summary>
         private readonly Timer _groupWaitTimer;
 
+        /// <summary>
+        /// The timer that broadcasts heartbeats to group members, running only while there are groups.
+        /// </summary>
+        private readonly Timer _heartbeatTimer;
+
+        /// <summary>
+        /// The timer that removes group members whose sessions have had no
+        /// live connection for <see cref="IdleMemberGraceSeconds"/>, running
+        /// only while there are groups.
+        /// </summary>
+        private readonly Timer _idleMemberTimer;
+
+        /// <summary>
+        /// The map between session identifiers and the first time their
+        /// session was seen without a live connection.
+        /// </summary>
+        private readonly Dictionary<string, DateTime> _idleSince = new(StringComparer.OrdinalIgnoreCase);
+
         private bool _disposed = false;
 
         /// <summary>
@@ -99,8 +161,11 @@ namespace Emby.Server.Implementations.SyncPlay
             _sessionManager = sessionManager;
             _libraryManager = libraryManager;
             _logger = loggerFactory.CreateLogger<SyncPlayManager>();
+            _logger.LogInformation("SyncPlay idle-member sweep: grace {GraceSeconds} s, interval {IntervalSeconds} s (preset '{Preset}').", IdleMemberGraceSeconds, IdleMemberSweepInterval / 1000, Environment.GetEnvironmentVariable(SweepPresetEnv) ?? "balanced");
             _sessionManager.SessionEnded += OnSessionEnded;
             _groupWaitTimer = new Timer(_ => OnGroupWaitTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
+            _heartbeatTimer = new Timer(_ => OnHeartbeatTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
+            _idleMemberTimer = new Timer(_ => OnIdleMemberTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
         }
 
         /// <summary>
@@ -153,7 +218,10 @@ namespace Emby.Server.Implementations.SyncPlay
 
                 UpdateSessionsCounter(session.UserId, 1);
                 group.CreateGroup(session, request, cancellationToken);
-                return group.GetInfo();
+                // The creating session IS a member: build the response with
+                // the same session context as the GroupJoined update, so
+                // IsMember/IsSelf are set instead of defaulting to false.
+                return group.GetInfo(isMember: true, selfSession: session);
             }
         }
 
@@ -204,7 +272,9 @@ namespace Emby.Server.Implementations.SyncPlay
                         {
                             // Restore session. The session is already in the group and has already
                             // been counted, so the counter must not be incremented a second time.
-                            group.SessionJoin(session, request, cancellationToken);
+                            // Unlike a fresh join, the rest of the group is not disturbed: no
+                            // group-wide pause, no waiting on the restored client.
+                            group.RestoreSession(session, cancellationToken);
                             return;
                         }
 
@@ -302,7 +372,11 @@ namespace Emby.Server.Implementations.SyncPlay
                     {
                         if (group.HasAccessToPlayQueue(user))
                         {
-                            list.Add(group.GetInfo());
+                            var info = group.GetInfo();
+                            info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
+                                && ownGroup.GroupId.Equals(group.GroupId);
+                            MarkSelf(info, session);
+                            list.Add(info);
                         }
                     }
                 }
@@ -327,7 +401,11 @@ namespace Emby.Server.Implementations.SyncPlay
                     {
                         if (group.GroupId.Equals(groupId) && group.HasAccessToPlayQueue(user))
                         {
-                            return group.GetInfo();
+                            var info = group.GetInfo();
+                            info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
+                                && ownGroup.GroupId.Equals(group.GroupId);
+                            MarkSelf(info, session);
+                            return info;
                         }
                     }
                 }
@@ -411,7 +489,47 @@ namespace Emby.Server.Implementations.SyncPlay
             {
                 _disposed = true;
                 _groupWaitTimer.Dispose();
+                _heartbeatTimer.Dispose();
+                _idleMemberTimer.Dispose();
             }
+        }
+
+        private static int GetIdleMemberGraceSeconds()
+        {
+            var preset = Environment.GetEnvironmentVariable(SweepPresetEnv);
+            var grace = preset?.ToLowerInvariant() switch
+            {
+                "aggressive" => 60,
+                "relaxed" => 600,
+                _ => 180
+            };
+
+            if (int.TryParse(Environment.GetEnvironmentVariable(IdleMemberGraceSecondsEnv), out var overrideSeconds)
+                && overrideSeconds > 0)
+            {
+                grace = overrideSeconds;
+            }
+
+            return grace;
+        }
+
+        private static int GetSweepInterval()
+        {
+            var preset = Environment.GetEnvironmentVariable(SweepPresetEnv);
+            var interval = preset?.ToLowerInvariant() switch
+            {
+                "aggressive" => 15,
+                "relaxed" => 120,
+                _ => 60
+            };
+
+            if (int.TryParse(Environment.GetEnvironmentVariable(IdleMemberSweepIntervalSecondsEnv), out var overrideSeconds)
+                && overrideSeconds > 0)
+            {
+                interval = overrideSeconds;
+            }
+
+            return interval * 1000;
         }
 
         private void UpdateGroupWaitTimer()
@@ -423,6 +541,12 @@ namespace Emby.Server.Implementations.SyncPlay
 
             var interval = _groups.IsEmpty ? Timeout.Infinite : GroupWaitSweepInterval;
             _groupWaitTimer.Change(interval, interval);
+
+            var heartbeatInterval = _groups.IsEmpty ? Timeout.Infinite : HeartbeatInterval;
+            _heartbeatTimer.Change(heartbeatInterval, heartbeatInterval);
+
+            var sweepInterval = _groups.IsEmpty ? Timeout.Infinite : IdleMemberSweepInterval;
+            _idleMemberTimer.Change(sweepInterval, sweepInterval);
         }
 
         private void OnGroupWaitTimerTick()
@@ -452,14 +576,160 @@ namespace Emby.Server.Implementations.SyncPlay
             }
         }
 
+        private void OnHeartbeatTimerTick()
+        {
+            try
+            {
+                lock (_groupsLock)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    foreach (var (_, group) in _groups)
+                    {
+                        // Group lock required as group is not thread-safe.
+                        lock (group)
+                        {
+                            group.SendHeartbeat(CancellationToken.None);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error while broadcasting SyncPlay heartbeats.");
+            }
+        }
+
         private void OnSessionEnded(object sender, SessionEventArgs e)
         {
             var session = e.SessionInfo;
+
+            lock (_idleSince)
+            {
+                _idleSince.Remove(session.Id);
+            }
 
             if (_sessionToGroupMap.TryGetValue(session.Id, out _))
             {
                 var leaveGroupRequest = new LeaveGroupRequest();
                 LeaveGroup(session, leaveGroupRequest, CancellationToken.None);
+            }
+        }
+
+        /// <summary>
+        /// Removes group members whose sessions have had no live connection
+        /// for <see cref="IdleMemberGraceSeconds"/>. A client that dies
+        /// silently behind a proxy (no FIN/RST ever reaches the server) or
+        /// joins via REST without ever attaching a socket would otherwise
+        /// keep its membership - and its group - alive forever.
+        /// </summary>
+        private void OnIdleMemberTimerTick()
+        {
+            try
+            {
+                List<(Group Group, string SessionId)> expired;
+                lock (_groupsLock)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    expired = new List<(Group, string)>();
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (_, group) in _groups)
+                    {
+                        // Group lock required as group is not thread-safe.
+                        lock (group)
+                        {
+                            foreach (var sessionId in group.GetMemberSessionIds())
+                            {
+                                seen.Add(sessionId);
+                                var session = _sessionManager.Sessions.FirstOrDefault(s => s.Id.Equals(sessionId, StringComparison.OrdinalIgnoreCase));
+                                var live = session?.SessionControllers.Any(controller => controller.IsSessionActive) ?? false;
+                                if (live)
+                                {
+                                    lock (_idleSince)
+                                    {
+                                        _idleSince.Remove(sessionId);
+                                    }
+
+                                    continue;
+                                }
+
+                                DateTime since;
+                                lock (_idleSince)
+                                {
+                                    if (!_idleSince.TryGetValue(sessionId, out since))
+                                    {
+                                        // A session that never had a controller at all counts
+                                        // as idle from the moment it joined.
+                                        since = _idleSince[sessionId] = DateTime.UtcNow;
+                                    }
+                                }
+
+                                if ((DateTime.UtcNow - since).TotalSeconds >= IdleMemberGraceSeconds)
+                                {
+                                    expired.Add((group, sessionId));
+                                }
+                            }
+                        }
+                    }
+
+                    // Drop tracking entries for sessions no longer in any group.
+                    lock (_idleSince)
+                    {
+                        foreach (var sessionId in _idleSince.Keys.ToList())
+                        {
+                            if (!seen.Contains(sessionId))
+                            {
+                                _idleSince.Remove(sessionId);
+                            }
+                        }
+                    }
+                }
+
+                foreach (var (group, sessionId) in expired)
+                {
+                    var session = _sessionManager.Sessions.FirstOrDefault(s => s.Id.Equals(sessionId, StringComparison.OrdinalIgnoreCase));
+                    if (session is null)
+                    {
+                        continue;
+                    }
+
+                    _logger.LogInformation("Session {SessionId} ({UserName}@{Device}) had no live connection for {Seconds} seconds; removing from group {GroupName}.", session.Id, session.UserName, session.DeviceName, IdleMemberGraceSeconds, group.GroupName);
+                    lock (_idleSince)
+                    {
+                        _idleSince.Remove(sessionId);
+                    }
+
+                    var leaveGroupRequest = new LeaveGroupRequest();
+                    LeaveGroup(session, leaveGroupRequest, CancellationToken.None);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error while sweeping idle SyncPlay group members.");
+            }
+        }
+
+        /// <summary>
+        /// Flags the member entry belonging to the requesting session in a group info DTO.
+        /// </summary>
+        /// <param name="info">The group info.</param>
+        /// <param name="session">The session the info was built for.</param>
+        private static void MarkSelf(GroupInfoDto info, SessionInfo session)
+        {
+            foreach (var member in info.Members)
+            {
+                if (member.SessionId.Equals(session.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    member.IsSelf = true;
+                    break;
+                }
             }
         }
 

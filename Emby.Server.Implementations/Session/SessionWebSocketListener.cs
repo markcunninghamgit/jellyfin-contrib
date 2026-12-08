@@ -114,6 +114,7 @@ namespace Emby.Server.Implementations.Session
         public async Task ProcessWebSocketConnectedAsync(IWebSocketConnection connection, HttpContext httpContext)
         {
             var session = await RequestHelpers.GetSession(_sessionManager, _userManager, httpContext).ConfigureAwait(false);
+            _logger.LogInformation("WebSocket connected, bound to session {SessionId} (client {Client}, device {DeviceId})", session.Id, session.Client, session.DeviceId);
             EnsureController(session, connection);
             await KeepAliveWebSocket(connection).ConfigureAwait(false);
         }

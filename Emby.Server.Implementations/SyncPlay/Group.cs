@@ -144,6 +144,12 @@ namespace Emby.Server.Implementations.SyncPlay
         public Guid GroupId { get; } = Guid.NewGuid();
 
         /// <summary>
+        /// Gets the date when the group was created.
+        /// </summary>
+        /// <value>The creation date.</value>
+        public DateTime CreatedAt { get; } = DateTime.UtcNow;
+
+        /// <summary>
         /// Gets the group name.
         /// </summary>
         /// <value>The group name.</value>
@@ -276,10 +282,34 @@ namespace Emby.Server.Implementations.SyncPlay
         }
 
         /// <summary>
+        /// Broadcasts a heartbeat to all members, keeping idle websocket
+        /// connections alive through proxies and giving clients a freshness
+        /// signal for their SyncPlay channel.
+        /// </summary>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        public void SendHeartbeat(CancellationToken cancellationToken)
+        {
+            var anySession = _participantSessions.Values.FirstOrDefault();
+            if (anySession is null)
+            {
+                return;
+            }
+
+            var update = new SyncPlayHeartbeatUpdate(GroupId, DateTime.UtcNow);
+            SendGroupUpdate(anySession, SyncPlayBroadcastType.AllGroup, update, cancellationToken);
+        }
+
+        /// <summary>
         /// Checks if the group is empty.
         /// </summary>
         /// <returns><c>true</c> if the group is empty, <c>false</c> otherwise.</returns>
         public bool IsGroupEmpty() => _participants.Count == 0;
+
+        /// <summary>
+        /// Gets the session identifiers of all group members.
+        /// </summary>
+        /// <returns>The member session identifiers.</returns>
+        public IReadOnlyList<string> GetMemberSessionIds() => _participants.Keys.ToList();
 
         /// <summary>
         /// Initializes the group with the session's info.
@@ -313,7 +343,8 @@ namespace Emby.Server.Implementations.SyncPlay
                 SetState(waitingState);
             }
 
-            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo());
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true, selfSession: session));
+
             SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
 
             _state.SessionJoined(this, _state.Type, session, cancellationToken);
@@ -331,7 +362,7 @@ namespace Emby.Server.Implementations.SyncPlay
         {
             AddSession(session);
 
-            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo());
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true, selfSession: session));
             SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
 
             var updateOthers = new SyncPlayUserJoinedUpdate(GroupId, session.UserName);
@@ -340,6 +371,29 @@ namespace Emby.Server.Implementations.SyncPlay
             _state.SessionJoined(this, _state.Type, session, cancellationToken);
 
             _logger.LogInformation("Session {SessionId} joined group {GroupId}.", session.Id, GroupId.ToString());
+        }
+
+        /// <summary>
+        /// Restores a session that is already a member of the group (e.g. its
+        /// client reloaded) without disturbing the rest of the group. The
+        /// client is brought back in sync through the regular ready handshake:
+        /// it starts playback, pauses itself and reports ready, and the group
+        /// answers with a state-appropriate command for this session only.
+        /// </summary>
+        /// <param name="session">The session.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        public void RestoreSession(SessionInfo session, CancellationToken cancellationToken)
+        {
+            SetBuffering(session, false);
+
+            var updateSession = new SyncPlayGroupJoinedUpdate(GroupId, GetInfo(isMember: true));
+            SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, updateSession, cancellationToken);
+
+            var playQueueUpdate = GetPlayQueueUpdate(PlayQueueUpdateReason.NewPlaylist);
+            var queueUpdate = new SyncPlayPlayQueueUpdate(GroupId, playQueueUpdate);
+            SendGroupUpdate(session, SyncPlayBroadcastType.CurrentSession, queueUpdate, cancellationToken);
+
+            _logger.LogInformation("Session {SessionId} restored in group {GroupId}.", session.Id, GroupId.ToString());
         }
 
         /// <summary>
@@ -391,11 +445,45 @@ namespace Emby.Server.Implementations.SyncPlay
         /// <summary>
         /// Gets the info about the group for the clients.
         /// </summary>
+        /// <param name="isMember">Whether the info is addressed to a session that is a member of this group.</param>
+        /// <param name="selfSession">When set, the member entry of this session is flagged.</param>
         /// <returns>The group info for the clients.</returns>
-        public GroupInfoDto GetInfo()
+        public GroupInfoDto GetInfo(bool isMember = false, SessionInfo selfSession = null)
         {
             var participants = _participants.Values.Select(session => session.UserName).Distinct().ToList();
-            return new GroupInfoDto(GroupId, GroupName, _state.Type, participants, DateTime.UtcNow);
+            var members = _participants.Values
+                .OrderBy(participant => participant.UserName, StringComparer.OrdinalIgnoreCase)
+                .Select(participant => new GroupMemberDto(
+                    participant.SessionId,
+                    participant.UserName,
+                    _participantSessions.TryGetValue(participant.SessionId, out var session) ? session.DeviceName : string.Empty,
+                    participant.IsBuffering,
+                    participant.IgnoreGroupWait,
+                    selfSession is not null && participant.SessionId.Equals(selfSession.Id, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            // Snapshot of what the group is watching, mirroring the position
+            // estimate used for play queue updates.
+            long currentPositionTicks = PositionTicks;
+            var isPlaying = _state.Type.Equals(GroupStateType.Playing);
+            if (isPlaying)
+            {
+                var elapsedTime = DateTime.UtcNow - LastActivity;
+                currentPositionTicks += Math.Max(elapsedTime.Ticks, 0);
+            }
+
+            var playingItemId = PlayQueue.GetPlayingItemId();
+            var playingItem = playingItemId.IsEmpty() ? null : _libraryManager.GetItemById(playingItemId);
+
+            return new GroupInfoDto(GroupId, GroupName, _state.Type, participants, DateTime.UtcNow)
+            {
+                IsMember = isMember,
+                Members = members,
+                CreatedAt = CreatedAt,
+                PlayingItemId = playingItemId.IsEmpty() ? null : playingItemId,
+                PlayingItemName = playingItem?.Name,
+                CurrentPositionTicks = currentPositionTicks
+            };
         }
 
         /// <summary>
@@ -537,6 +625,24 @@ namespace Emby.Server.Implementations.SyncPlay
             }
 
             return false;
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyList<string> GetBufferingMembers()
+        {
+            var bufferingMembers = new List<string>();
+            foreach (var participant in _participants.Values)
+            {
+                if (participant.IsBuffering && !participant.IgnoreGroupWait)
+                {
+                    var deviceName = _participantSessions.TryGetValue(participant.SessionId, out var session)
+                        ? session.DeviceName
+                        : string.Empty;
+                    bufferingMembers.Add($"{participant.UserName}@{deviceName}");
+                }
+            }
+
+            return bufferingMembers;
         }
 
         /// <inheritdoc />

@@ -54,5 +54,43 @@ namespace MediaBrowser.Model.SyncPlay
         /// </summary>
         /// <value>The date when this DTO has been created.</value>
         public DateTime LastUpdatedAt { get; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the session this DTO was built for
+        /// is a member of the group. Only meaningful in responses addressed to one
+        /// session (e.g. group listings); false when unset.
+        /// </summary>
+        /// <value><c>true</c> if the requesting session is a member of this group.</value>
+        public bool IsMember { get; set; }
+
+        /// <summary>
+        /// Gets or sets the members of the group, one entry per session.
+        /// </summary>
+        /// <value>The members, one per session.</value>
+        public IReadOnlyList<GroupMemberDto> Members { get; set; } = Array.Empty<GroupMemberDto>();
+
+        /// <summary>
+        /// Gets or sets the date when the group was created.
+        /// </summary>
+        /// <value>The creation date.</value>
+        public DateTime CreatedAt { get; set; }
+
+        /// <summary>
+        /// Gets or sets the id of the currently playing item, if any.
+        /// </summary>
+        /// <value>The playing item id.</value>
+        public Guid? PlayingItemId { get; set; }
+
+        /// <summary>
+        /// Gets or sets the name of the currently playing item, if any.
+        /// </summary>
+        /// <value>The playing item name.</value>
+        public string? PlayingItemName { get; set; }
+
+        /// <summary>
+        /// Gets or sets the estimated current playback position, in ticks.
+        /// </summary>
+        /// <value>The current position, in ticks.</value>
+        public long CurrentPositionTicks { get; set; }
     }
 }
