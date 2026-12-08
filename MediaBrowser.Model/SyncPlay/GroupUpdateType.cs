@@ -54,6 +54,19 @@ namespace MediaBrowser.Model.SyncPlay
         /// The heartbeat. Sent periodically to all members of a group so idle
         /// websocket connections survive proxies and clients can detect drops.
         /// </summary>
-        Heartbeat
+        Heartbeat,
+
+        /// <summary>
+        /// The group-access-denied error. Sent when a session tries to join a
+        /// private group without a pending invite (and without being the
+        /// owner, an administrator or a member).
+        /// </summary>
+        GroupAccessDenied,
+
+        /// <summary>
+        /// The invite-received update. Tells all sessions of a user that they
+        /// have been invited to a (private) group. The data is the group info.
+        /// </summary>
+        InviteReceived
     }
 }

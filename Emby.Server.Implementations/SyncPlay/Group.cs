@@ -68,6 +68,13 @@ namespace Emby.Server.Implementations.SyncPlay
         private readonly Dictionary<string, SessionInfo> _participantSessions = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
+        /// The users with a pending invite to this private group, with the
+        /// time the invite was (re)sent. Only meaningful when
+        /// <see cref="Visibility"/> is <see cref="GroupVisibility.Private"/>.
+        /// </summary>
+        private readonly Dictionary<Guid, DateTime> _invitedUsers = new();
+
+        /// <summary>
         /// The internal group state.
         /// </summary>
         private IGroupState _state;
@@ -154,6 +161,25 @@ namespace Emby.Server.Implementations.SyncPlay
         /// </summary>
         /// <value>The group name.</value>
         public string GroupName { get; private set; }
+
+        /// <summary>
+        /// Gets the group visibility. Private groups are hidden from users
+        /// who are not the owner, an administrator, a member or invited.
+        /// </summary>
+        /// <value>The group visibility.</value>
+        public GroupVisibility Visibility { get; private set; }
+
+        /// <summary>
+        /// Gets the id of the user who created the group.
+        /// </summary>
+        /// <value>The owner's user id.</value>
+        public Guid OwnerUserId { get; private set; }
+
+        /// <summary>
+        /// Gets the name of the user who created the group.
+        /// </summary>
+        /// <value>The owner's user name.</value>
+        public string OwnerUserName { get; private set; }
 
         /// <summary>
         /// Gets the group identifier.
@@ -320,6 +346,9 @@ namespace Emby.Server.Implementations.SyncPlay
         public void CreateGroup(SessionInfo session, NewGroupRequest request, CancellationToken cancellationToken)
         {
             GroupName = request.GroupName;
+            Visibility = request.Visibility;
+            OwnerUserId = session.UserId;
+            OwnerUserName = session.UserName;
             AddSession(session);
 
             var sessionIsPlayingAnItem = session.FullNowPlayingItem is not null;
@@ -482,7 +511,10 @@ namespace Emby.Server.Implementations.SyncPlay
                 CreatedAt = CreatedAt,
                 PlayingItemId = playingItemId.IsEmpty() ? null : playingItemId,
                 PlayingItemName = playingItem?.Name,
-                CurrentPositionTicks = currentPositionTicks
+                CurrentPositionTicks = currentPositionTicks,
+                Visibility = Visibility,
+                OwnerUserId = OwnerUserId,
+                OwnerUserName = OwnerUserName
             };
         }
 
@@ -495,6 +527,90 @@ namespace Emby.Server.Implementations.SyncPlay
         {
             var items = PlayQueue.GetPlaylist().Select(item => item.ItemId).ToList();
             return HasAccessToQueue(user, items);
+        }
+
+        /// <summary>
+        /// Checks whether the user's sessions include a member of this group.
+        /// </summary>
+        /// <param name="userId">The user identifier.</param>
+        /// <returns><c>true</c> if any of the user's sessions is a member; <c>false</c> otherwise.</returns>
+        public bool IsUserMember(Guid userId)
+        {
+            return _participants.Values.Any(member => member.UserId.Equals(userId));
+        }
+
+        /// <summary>
+        /// Checks whether the user can see this group in their listings.
+        /// Public groups are visible to everyone; private groups only to
+        /// the owner, members and invited users (administrators are exempt
+        /// by the manager).
+        /// </summary>
+        /// <param name="user">The user.</param>
+        /// <param name="isAdmin">Whether the user is an administrator.</param>
+        /// <returns><c>true</c> if the user can see the group; <c>false</c> otherwise.</returns>
+        public bool CanUserSee(User user, bool isAdmin)
+        {
+            if (Visibility == GroupVisibility.Public)
+            {
+                return true;
+            }
+
+            return isAdmin
+                || IsOwner(user.Id)
+                || IsUserMember(user.Id)
+                || IsInvited(user.Id);
+        }
+
+        /// <summary>
+        /// Checks whether the user can join this group. Mirrors
+        /// <see cref="CanUserSee"/>: private groups accept the owner, members
+        /// (the refresh/restore path), invited users and administrators.
+        /// </summary>
+        /// <param name="user">The user.</param>
+        /// <param name="isAdmin">Whether the user is an administrator.</param>
+        /// <returns><c>true</c> if the user can join the group; <c>false</c> otherwise.</returns>
+        public bool CanUserJoin(User user, bool isAdmin)
+        {
+            return CanUserSee(user, isAdmin);
+        }
+
+        /// <summary>
+        /// Checks whether the user created this group.
+        /// </summary>
+        /// <param name="userId">The user identifier.</param>
+        /// <returns><c>true</c> if the user owns the group; <c>false</c> otherwise.</returns>
+        public bool IsOwner(Guid userId)
+        {
+            return OwnerUserId.Equals(userId);
+        }
+
+        /// <summary>
+        /// Checks whether the user holds a pending invite for this group.
+        /// </summary>
+        /// <param name="userId">The user identifier.</param>
+        /// <returns><c>true</c> if there is a pending invite; <c>false</c> otherwise.</returns>
+        public bool IsInvited(Guid userId)
+        {
+            return _invitedUsers.ContainsKey(userId);
+        }
+
+        /// <summary>
+        /// Creates or refreshes the pending invite for a user.
+        /// </summary>
+        /// <param name="userId">The invited user's identifier.</param>
+        public void AddInvite(Guid userId)
+        {
+            _invitedUsers[userId] = DateTime.UtcNow;
+        }
+
+        /// <summary>
+        /// Removes the pending invite for a user, if any.
+        /// </summary>
+        /// <param name="userId">The invited user's identifier.</param>
+        /// <returns><c>true</c> if a pending invite was removed; <c>false</c> otherwise.</returns>
+        public bool RemoveInvite(Guid userId)
+        {
+            return _invitedUsers.Remove(userId);
         }
 
         /// <inheritdoc />

@@ -5,6 +5,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Controller.SyncPlay;
@@ -226,7 +229,7 @@ namespace Emby.Server.Implementations.SyncPlay
         }
 
         /// <inheritdoc />
-        public void JoinGroup(SessionInfo session, JoinGroupRequest request, CancellationToken cancellationToken)
+        public bool JoinGroup(SessionInfo session, JoinGroupRequest request, CancellationToken cancellationToken)
         {
             if (session is null)
             {
@@ -251,7 +254,7 @@ namespace Emby.Server.Implementations.SyncPlay
 
                     var error = new SyncPlayGroupDoesNotExistUpdate(Guid.Empty, string.Empty);
                     _sessionManager.SendSyncPlayGroupUpdate(session.Id, error, CancellationToken.None);
-                    return;
+                    return true;
                 }
 
                 // Group lock required to let other requests end first.
@@ -263,34 +266,56 @@ namespace Emby.Server.Implementations.SyncPlay
 
                         var error = new SyncPlayLibraryAccessDeniedUpdate(group.GroupId, string.Empty);
                         _sessionManager.SendSyncPlayGroupUpdate(session.Id, error, CancellationToken.None);
-                        return;
+                        return true;
                     }
 
-                    if (_sessionToGroupMap.TryGetValue(session.Id, out var existingGroup))
+                    if (!group.CanUserJoin(user, IsAdmin(user)))
                     {
-                        if (existingGroup.GroupId.Equals(request.GroupId))
-                        {
-                            // Restore session. The session is already in the group and has already
-                            // been counted, so the counter must not be incremented a second time.
-                            // Unlike a fresh join, the rest of the group is not disturbed: no
-                            // group-wide pause, no waiting on the restored client.
-                            group.RestoreSession(session, cancellationToken);
-                            return;
-                        }
+                        _logger.LogWarning("Session {SessionId} tried to join private group {GroupId} without an invite.", session.Id, group.GroupId.ToString());
 
-                        var leaveGroupRequest = new LeaveGroupRequest();
-                        LeaveGroup(session, leaveGroupRequest, cancellationToken);
+                        var error = new SyncPlayGroupAccessDeniedUpdate(group.GroupId, string.Empty);
+                        _sessionManager.SendSyncPlayGroupUpdate(session.Id, error, CancellationToken.None);
+                        return false;
                     }
 
-                    if (!_sessionToGroupMap.TryAdd(session.Id, group))
-                    {
-                        throw new InvalidOperationException("Could not add session to group!");
-                    }
-
-                    UpdateSessionsCounter(session.UserId, 1);
-                    group.SessionJoin(session, request, cancellationToken);
+                    JoinGroupLocked(session, group, cancellationToken);
+                    return true;
                 }
             }
+        }
+
+        /// <summary>
+        /// Adds the session to a group, or restores it if it is already a
+        /// member. The group and list locks must be held by the caller.
+        /// </summary>
+        /// <param name="session">The session.</param>
+        /// <param name="group">The group.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        private void JoinGroupLocked(SessionInfo session, Group group, CancellationToken cancellationToken)
+        {
+            if (_sessionToGroupMap.TryGetValue(session.Id, out var existingGroup))
+            {
+                if (existingGroup.GroupId.Equals(group.GroupId))
+                {
+                    // Restore session. The session is already in the group and has already
+                    // been counted, so the counter must not be incremented a second time.
+                    // Unlike a fresh join, the rest of the group is not disturbed: no
+                    // group-wide pause, no waiting on the restored client.
+                    group.RestoreSession(session, cancellationToken);
+                    return;
+                }
+
+                var leaveGroupRequest = new LeaveGroupRequest();
+                LeaveGroup(session, leaveGroupRequest, cancellationToken);
+            }
+
+            if (!_sessionToGroupMap.TryAdd(session.Id, group))
+            {
+                throw new InvalidOperationException("Could not add session to group!");
+            }
+
+            UpdateSessionsCounter(session.UserId, 1);
+            group.SessionJoin(session, new JoinGroupRequest(group.GroupId), cancellationToken);
         }
 
         /// <inheritdoc />
@@ -361,6 +386,7 @@ namespace Emby.Server.Implementations.SyncPlay
             }
 
             var user = _userManager.GetUserById(session.UserId);
+            var isAdmin = IsAdmin(user);
             List<GroupInfoDto> list = new List<GroupInfoDto>();
 
             lock (_groupsLock)
@@ -370,11 +396,12 @@ namespace Emby.Server.Implementations.SyncPlay
                     // Locking required as group is not thread-safe.
                     lock (group)
                     {
-                        if (group.HasAccessToPlayQueue(user))
+                        if (group.HasAccessToPlayQueue(user) && group.CanUserSee(user, isAdmin))
                         {
                             var info = group.GetInfo();
                             info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
                                 && ownGroup.GroupId.Equals(group.GroupId);
+                            info.IsInvited = group.IsInvited(user.Id);
                             MarkSelf(info, session);
                             list.Add(info);
                         }
@@ -391,6 +418,7 @@ namespace Emby.Server.Implementations.SyncPlay
             ArgumentNullException.ThrowIfNull(session);
 
             var user = _userManager.GetUserById(session.UserId);
+            var isAdmin = IsAdmin(user);
 
             lock (_groupsLock)
             {
@@ -399,11 +427,12 @@ namespace Emby.Server.Implementations.SyncPlay
                     // Locking required as group is not thread-safe.
                     lock (group)
                     {
-                        if (group.GroupId.Equals(groupId) && group.HasAccessToPlayQueue(user))
+                        if (group.GroupId.Equals(groupId) && group.HasAccessToPlayQueue(user) && group.CanUserSee(user, isAdmin))
                         {
                             var info = group.GetInfo();
                             info.IsMember = _sessionToGroupMap.TryGetValue(session.Id, out var ownGroup)
                                 && ownGroup.GroupId.Equals(group.GroupId);
+                            info.IsInvited = group.IsInvited(user.Id);
                             MarkSelf(info, session);
                             return info;
                         }
@@ -470,6 +499,157 @@ namespace Emby.Server.Implementations.SyncPlay
             }
 
             return false;
+        }
+
+        /// <inheritdoc />
+        public SyncPlayInviteResult InviteToGroup(SessionInfo session, Guid groupId, Guid userId)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+
+            lock (_groupsLock)
+            {
+                if (!_groups.TryGetValue(groupId, out Group group))
+                {
+                    return SyncPlayInviteResult.GroupNotFound;
+                }
+
+                // Group lock required as group is not thread-safe.
+                lock (group)
+                {
+                    if (!group.IsOwner(session.UserId) && !IsAdmin(_userManager.GetUserById(session.UserId)))
+                    {
+                        _logger.LogWarning("Session {SessionId} tried to invite user {UserId} to group {GroupId} but is not the owner.", session.Id, userId.ToString(), group.GroupId.ToString());
+                        return SyncPlayInviteResult.NotAllowed;
+                    }
+
+                    var invitedUser = _userManager.GetUserById(userId);
+                    if (invitedUser is null)
+                    {
+                        return SyncPlayInviteResult.UserNotFound;
+                    }
+
+                    group.AddInvite(userId);
+                    _logger.LogInformation("Session {SessionId} invited user {UserId} to group {GroupId}.", session.Id, invitedUser.Username, group.GroupId.ToString());
+
+                    // Notify all sessions of the invited user.
+                    var update = new SyncPlayInviteReceivedUpdate(group.GroupId, group.GetInfo());
+                    foreach (var targetSession in _sessionManager.Sessions.Where(s => s.UserId.Equals(userId)))
+                    {
+                        _sessionManager.SendSyncPlayGroupUpdate(targetSession.Id, update, CancellationToken.None);
+                    }
+
+                    return SyncPlayInviteResult.Ok;
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public SyncPlayInviteResult AcceptInvite(SessionInfo session, Guid groupId, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+
+            var user = _userManager.GetUserById(session.UserId);
+
+            lock (_groupsLock)
+            {
+                if (!_groups.TryGetValue(groupId, out Group group))
+                {
+                    return SyncPlayInviteResult.GroupNotFound;
+                }
+
+                // Group lock required to let other requests end first.
+                lock (group)
+                {
+                    if (!group.IsInvited(session.UserId))
+                    {
+                        return SyncPlayInviteResult.NoPendingInvite;
+                    }
+
+                    if (!group.HasAccessToPlayQueue(user))
+                    {
+                        // Same refusal as a regular join: the invite stays
+                        // pending so the user can retry once they have
+                        // access to the group's library.
+                        _logger.LogWarning("Session {SessionId} accepted an invite to group {GroupId} but does not have access to some content of the playing queue.", session.Id, group.GroupId.ToString());
+
+                        var error = new SyncPlayLibraryAccessDeniedUpdate(group.GroupId, string.Empty);
+                        _sessionManager.SendSyncPlayGroupUpdate(session.Id, error, CancellationToken.None);
+                        return SyncPlayInviteResult.Ok;
+                    }
+
+                    JoinGroupLocked(session, group, cancellationToken);
+                    group.RemoveInvite(session.UserId);
+                    return SyncPlayInviteResult.Ok;
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public SyncPlayInviteResult DeclineInvite(SessionInfo session, Guid groupId)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+
+            lock (_groupsLock)
+            {
+                if (!_groups.TryGetValue(groupId, out Group group))
+                {
+                    return SyncPlayInviteResult.GroupNotFound;
+                }
+
+                // Group lock required as group is not thread-safe.
+                lock (group)
+                {
+                    if (!group.RemoveInvite(session.UserId))
+                    {
+                        return SyncPlayInviteResult.NoPendingInvite;
+                    }
+
+                    _logger.LogInformation("Session {SessionId} declined the invite to group {GroupId}.", session.Id, group.GroupId.ToString());
+                    return SyncPlayInviteResult.Ok;
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public SyncPlayInviteResult RevokeInvite(SessionInfo session, Guid groupId, Guid userId)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+
+            lock (_groupsLock)
+            {
+                if (!_groups.TryGetValue(groupId, out Group group))
+                {
+                    return SyncPlayInviteResult.GroupNotFound;
+                }
+
+                // Group lock required as group is not thread-safe.
+                lock (group)
+                {
+                    if (!group.IsOwner(session.UserId) && !IsAdmin(_userManager.GetUserById(session.UserId)))
+                    {
+                        _logger.LogWarning("Session {SessionId} tried to revoke an invite in group {GroupId} but is not the owner.", session.Id, group.GroupId.ToString());
+                        return SyncPlayInviteResult.NotAllowed;
+                    }
+
+                    if (!group.RemoveInvite(userId))
+                    {
+                        return SyncPlayInviteResult.NoPendingInvite;
+                    }
+
+                    _logger.LogInformation("Session {SessionId} revoked the invite of user {UserId} to group {GroupId}.", session.Id, userId.ToString(), group.GroupId.ToString());
+                    return SyncPlayInviteResult.Ok;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Checks whether a user is an administrator.
+        /// </summary>
+        /// <param name="user">The user.</param>
+        /// <returns><c>true</c> if the user is an administrator; <c>false</c> otherwise.</returns>
+        private static bool IsAdmin(User user)
+        {
+            return user is not null && user.HasPermission(PermissionKind.IsAdministrator);
         }
 
         /// <summary>
