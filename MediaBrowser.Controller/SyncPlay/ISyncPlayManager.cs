@@ -69,7 +69,9 @@ namespace MediaBrowser.Controller.SyncPlay
         void HandleRequest(SessionInfo session, IGroupPlaybackRequest request, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Checks whether a user has an active session using SyncPlay.
+        /// Checks whether a user has an active session using SyncPlay. This
+        /// counts all of that user's sessions: a user syncing only their own
+        /// devices (solo multi-device) is "active" too.
         /// </summary>
         /// <param name="userId">The user identifier to check.</param>
         /// <returns><c>true</c> if the user is using SyncPlay; <c>false</c> otherwise.</returns>

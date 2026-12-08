@@ -44,7 +44,9 @@ namespace MediaBrowser.Model.SyncPlay
         public GroupStateType State { get; }
 
         /// <summary>
-        /// Gets the participants.
+        /// Gets the participants, as distinct usernames. Membership is per
+        /// session (see Members): the same user with two devices appears once
+        /// here and twice in Members.
         /// </summary>
         /// <value>The participants.</value>
         public IReadOnlyList<string> Participants { get; }

@@ -8,6 +8,11 @@ namespace MediaBrowser.Controller.SyncPlay
     /// <summary>
     /// Class GroupMember.
     /// </summary>
+    /// <remarks>
+    /// Membership is per session: one user may hold several
+    /// <see cref="GroupMember"/> entries in one group (e.g. the same user on
+    /// two devices is two members).
+    /// </remarks>
     public class GroupMember
     {
         /// <summary>
