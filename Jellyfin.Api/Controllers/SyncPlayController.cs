@@ -58,7 +58,7 @@ public class SyncPlayController : BaseJellyfinApiController
         [FromBody, Required] NewGroupRequestDto requestData)
     {
         var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
-        var syncPlayRequest = new NewGroupRequest(requestData.GroupName.Trim());
+        var syncPlayRequest = new NewGroupRequest(requestData.GroupName.Trim(), requestData.Visibility ?? GroupVisibility.Public);
         return Ok(_syncPlayManager.NewGroup(currentSession, syncPlayRequest, CancellationToken.None));
     }
 
@@ -67,17 +67,23 @@ public class SyncPlayController : BaseJellyfinApiController
     /// </summary>
     /// <param name="requestData">The group to join.</param>
     /// <response code="204">Group join successful.</response>
+    /// <response code="403">Join refused: the group is private and the user holds no invite.</response>
     /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
     [HttpPost("Join")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [Authorize(Policy = Policies.SyncPlayJoinGroup)]
     public async Task<ActionResult> SyncPlayJoinGroup(
         [FromBody, Required] JoinGroupRequestDto requestData)
     {
         var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
         var syncPlayRequest = new JoinGroupRequest(requestData.GroupId);
-        _syncPlayManager.JoinGroup(currentSession, syncPlayRequest, CancellationToken.None);
-        return NoContent();
+        var joined = _syncPlayManager.JoinGroup(currentSession, syncPlayRequest, CancellationToken.None);
+        // Public groups keep the historical contract: refusals (missing
+        // group, denied library access) are delivered as websocket group
+        // updates and the HTTP response stays 204. Only the new private-group
+        // gate refuses over HTTP.
+        return joined ? NoContent() : StatusCode(StatusCodes.Status403Forbidden);
     }
 
     /// <summary>
@@ -126,6 +132,88 @@ public class SyncPlayController : BaseJellyfinApiController
         var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
         var group = _syncPlayManager.GetGroup(currentSession, id);
         return group is null ? NotFound() : Ok(group);
+    }
+
+    /// <summary>
+    /// Invite a user to a private SyncPlay group. Only the group owner or an administrator can invite.
+    /// </summary>
+    /// <param name="requestData">The group and the user to invite.</param>
+    /// <response code="204">Invite created.</response>
+    /// <response code="403">The caller is not the group owner nor an administrator.</response>
+    /// <response code="404">Group or user not found.</response>
+    /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
+    [HttpPost("Invite")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SyncPlayInvite(
+        [FromBody, Required] InviteRequestDto requestData)
+    {
+        var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
+        return MapInviteResult(_syncPlayManager.InviteToGroup(currentSession, requestData.GroupId, requestData.UserId));
+    }
+
+    /// <summary>
+    /// Accept a pending invite to a private SyncPlay group: consumes the invite and joins the group.
+    /// </summary>
+    /// <param name="requestData">The group to join.</param>
+    /// <response code="204">Invite accepted, group joined.</response>
+    /// <response code="404">No pending invite for this group.</response>
+    /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
+    [HttpPost("AcceptInvite")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SyncPlayAcceptInvite(
+        [FromBody, Required] AcceptInviteRequestDto requestData)
+    {
+        var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
+        return MapInviteResult(_syncPlayManager.AcceptInvite(currentSession, requestData.GroupId, CancellationToken.None));
+    }
+
+    /// <summary>
+    /// Decline a pending invite to a private SyncPlay group.
+    /// </summary>
+    /// <param name="requestData">The group whose invite to decline.</param>
+    /// <response code="204">Invite declined.</response>
+    /// <response code="404">No pending invite for this group.</response>
+    /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
+    [HttpPost("DeclineInvite")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SyncPlayDeclineInvite(
+        [FromBody, Required] DeclineInviteRequestDto requestData)
+    {
+        var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
+        return MapInviteResult(_syncPlayManager.DeclineInvite(currentSession, requestData.GroupId));
+    }
+
+    /// <summary>
+    /// Revoke a pending invite to a private SyncPlay group. Only the group owner or an administrator can revoke.
+    /// </summary>
+    /// <param name="requestData">The group and the user whose invite to revoke.</param>
+    /// <response code="204">Invite revoked.</response>
+    /// <response code="403">The caller is not the group owner nor an administrator.</response>
+    /// <response code="404">Group not found or no pending invite for the user.</response>
+    /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
+    [HttpPost("RevokeInvite")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> SyncPlayRevokeInvite(
+        [FromBody, Required] RevokeInviteRequestDto requestData)
+    {
+        var currentSession = await RequestHelpers.GetSession(_sessionManager, _userManager, HttpContext).ConfigureAwait(false);
+        return MapInviteResult(_syncPlayManager.RevokeInvite(currentSession, requestData.GroupId, requestData.UserId));
+    }
+
+    private ActionResult MapInviteResult(SyncPlayInviteResult result)
+    {
+        return result switch
+        {
+            SyncPlayInviteResult.Ok => NoContent(),
+            SyncPlayInviteResult.NotAllowed => StatusCode(StatusCodes.Status403Forbidden),
+            _ => NotFound()
+        };
     }
 
     /// <summary>

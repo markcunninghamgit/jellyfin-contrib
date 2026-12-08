@@ -92,5 +92,32 @@ namespace MediaBrowser.Model.SyncPlay
         /// </summary>
         /// <value>The current position, in ticks.</value>
         public long CurrentPositionTicks { get; set; }
+
+        /// <summary>
+        /// Gets or sets the visibility of the group.
+        /// </summary>
+        /// <value><see cref="GroupVisibility.Public"/> (default) or <see cref="GroupVisibility.Private"/>.</value>
+        public GroupVisibility Visibility { get; set; }
+
+        /// <summary>
+        /// Gets or sets the id of the user who created the group.
+        /// </summary>
+        /// <value>The owner's user id.</value>
+        public Guid OwnerUserId { get; set; }
+
+        /// <summary>
+        /// Gets or sets the name of the user who created the group.
+        /// </summary>
+        /// <value>The owner's user name.</value>
+        public string? OwnerUserName { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the user this DTO was built
+        /// for holds a pending invite for this group. Only meaningful in
+        /// responses addressed to one session (e.g. group listings); false
+        /// when unset.
+        /// </summary>
+        /// <value><c>true</c> if the requesting user is invited to this group.</value>
+        public bool IsInvited { get; set; }
     }
 }
