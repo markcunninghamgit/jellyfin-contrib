@@ -129,10 +129,12 @@ namespace MediaBrowser.MediaEncoding.Subtitles
             var mediaSources = await _mediaSourceManager.GetPlaybackMediaSources(item, null, true, false, cancellationToken).ConfigureAwait(false);
 
             var mediaSource = mediaSources
-                .First(i => string.Equals(i.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(i => string.Equals(i.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ResourceNotFoundException($"Media source {mediaSourceId} not found.");
 
             var subtitleStream = mediaSource.MediaStreams
-               .First(i => i.Type == MediaStreamType.Subtitle && i.Index == subtitleStreamIndex);
+               .FirstOrDefault(i => i.Type == MediaStreamType.Subtitle && i.Index == subtitleStreamIndex)
+               ?? throw new ResourceNotFoundException($"Subtitle stream {subtitleStreamIndex} not found for media source {mediaSourceId} - it may have been deleted.");
 
             var (stream, info) = await GetSubtitleStream(mediaSource, subtitleStream, cancellationToken)
                         .ConfigureAwait(false);
