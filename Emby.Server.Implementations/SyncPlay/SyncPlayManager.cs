@@ -96,7 +96,9 @@ namespace Emby.Server.Implementations.SyncPlay
         private readonly ILibraryManager _libraryManager;
 
         /// <summary>
-        /// The map between users and counter of active sessions.
+        /// The map between users and counter of active sessions. Used only by
+        /// the dashboard IsUserActive check, never for group membership
+        /// (membership is per session, see <see cref="GroupMember"/>).
         /// </summary>
         private readonly ConcurrentDictionary<Guid, int> _activeUsers =
             new ConcurrentDictionary<Guid, int>();

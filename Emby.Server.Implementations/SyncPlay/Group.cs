@@ -58,7 +58,9 @@ namespace Emby.Server.Implementations.SyncPlay
         private readonly ILibraryManager _libraryManager;
 
         /// <summary>
-        /// The participants, or members of the group.
+        /// The participants, or members of the group, one per SESSION. The same
+        /// user on two devices is two members — this is what makes solo
+        /// multi-device work.
         /// </summary>
         private readonly Dictionary<string, GroupMember> _participants = new(StringComparer.OrdinalIgnoreCase);
 
@@ -303,7 +305,9 @@ namespace Emby.Server.Implementations.SyncPlay
             // Find problematic users.
             var usersWithNoAccess = users.Where(user => !HasAccessToQueue(user, queue));
 
-            // All users must be able to access the queue.
+            // All members must be able to access the queue. Members are sessions:
+            // the same user on two devices is two members (solo multi-device is a
+            // supported use case).
             return !usersWithNoAccess.Any();
         }
 
@@ -479,6 +483,10 @@ namespace Emby.Server.Implementations.SyncPlay
         /// <returns>The group info for the clients.</returns>
         public GroupInfoDto GetInfo(bool isMember = false, SessionInfo selfSession = null)
         {
+            // Participants are DISTINCT usernames for backwards compatibility —
+            // a solo multi-device group (same user, several sessions) collapses
+            // to one name here. Use Members (per-session GroupMemberDto) for
+            // anything needing member identity.
             var participants = _participants.Values.Select(session => session.UserName).Distinct().ToList();
             var members = _participants.Values
                 .OrderBy(participant => participant.UserName, StringComparer.OrdinalIgnoreCase)

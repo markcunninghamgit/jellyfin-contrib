@@ -6,22 +6,25 @@ namespace MediaBrowser.Model.SyncPlay
     public enum GroupUpdateType
     {
         /// <summary>
-        /// The user-joined update. Tells members of a group about a new user.
+        /// The user-joined update. Tells members of a group about a new member.
+        /// Membership is per session: in a single-user multi-device group the
+        /// new member may be the same person on another device.
         /// </summary>
         UserJoined,
 
         /// <summary>
-        /// The user-left update. Tells members of a group that a user left.
+        /// The user-left update. Tells members of a group that a member
+        /// (session) left.
         /// </summary>
         UserLeft,
 
         /// <summary>
-        /// The group-joined update. Tells a user that the group has been joined.
+        /// The group-joined update. Tells a session that the group has been joined.
         /// </summary>
         GroupJoined,
 
         /// <summary>
-        /// The group-left update. Tells a user that the group has been left.
+        /// The group-left update. Tells a session that the group has been left.
         /// </summary>
         GroupLeft,
 
@@ -31,12 +34,12 @@ namespace MediaBrowser.Model.SyncPlay
         StateUpdate,
 
         /// <summary>
-        /// The play-queue update. Tells a user the playing queue of the group.
+        /// The play-queue update. Tells a session the playing queue of the group.
         /// </summary>
         PlayQueue,
 
         /// <summary>
-        /// The not-in-group error. Tells a user that they don't belong to a group.
+        /// The not-in-group error. Tells a session that it doesn't belong to a group.
         /// </summary>
         NotInGroup,
 
